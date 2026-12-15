@@ -30,6 +30,25 @@ if config_env() != :test and File.exists?(".env") do
   end)
 end
 
+# Where this bot's test suite is allowed to publish.
+#
+# `Connection.pick_servers/2` resolves opts -> app config -> `NATS_PORT`/`NATS_HOST` in
+# the environment -> 4223. App config is checked *before* the environment, which is the
+# only reason this line can be trusted: an exported `NATS_PORT=4222` is overridden here
+# instead of being obeyed.
+#
+# On 2026-12-15 a `make test-all` ran from a shell that exported `NATS_PORT=4222`. Every
+# bot suite connected to the *production* broker, and the handler tests published real
+# `outcomes.*` events — 22 `workout_log_invalid`, 6 `chore_create_invalid`, 4+4 terrain
+# session failures — which the fleet's new activity axis recorded as a day of work. A
+# test that publishes a fabricated outcome is worse than a test that fails: it writes a
+# false memory, and nothing downstream can tell it from the truth.
+#
+# So a test run cannot choose production, whatever the shell says.
+if config_env() == :test do
+  config :bot_army_library_runtime, :nats, servers: [{"localhost", 4223}]
+end
+
 # Chore bot configuration
 config :bot_army_chore, :household_members, ["Alice", "Bob", "Charlie"]
 

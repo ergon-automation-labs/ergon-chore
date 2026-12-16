@@ -70,7 +70,22 @@ defmodule BotArmyChore.NATS.Consumer do
       subject: "discord.check_in.response",
       type: :subscribe,
       description: "Discord check-in response (done/defer)"
-    }
+    },
+    %{subject: "events.chore.task.created", type: :publish, description: "Chore task created"},
+    %{subject: "events.chore.task.assigned", type: :publish, description: "Chore task assigned"},
+    %{
+      subject: "events.chore.task.completed",
+      type: :publish,
+      description: "Chore task completed"
+    },
+    %{subject: "events.chore.task.due", type: :publish, description: "Chore task due"},
+    %{
+      subject: "events.chore.task.notification",
+      type: :publish,
+      description: "Chore task notification"
+    },
+    %{subject: "events.chore.error", type: :publish, description: "Chore error"},
+    %{subject: "events.chore.unknown", type: :publish, description: "Unknown chore event"}
   ]
 
   # API

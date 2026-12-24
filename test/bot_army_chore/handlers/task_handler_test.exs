@@ -335,4 +335,73 @@ defmodule BotArmyChore.Handlers.TaskHandlerTest do
       }
     }
   end
+
+  # Measured on the production bus 2026-12-24: `chore.task.complete` with `{}` answered nothing at
+  # all, so a caller could not tell a dropped frame from a landed press. The tuple
+  # `{:missing_field, "task_id"}` had been handed to `Reply.error/2` as its `code`, which calls
+  # `Atom.to_string/1` and raised before publishing. These assert on the bytes a caller receives.
+  describe "a refusal names the field it needed" do
+    test "chore.task.complete with no task_id answers missing_fields, not silence" do
+      body =
+        BotArmyChore.Handlers.TaskHandler.refusal_body(
+          "chore.task.complete",
+          "that press did not name a chore",
+          {:missing_field, "task_id"}
+        )
+
+      reply = Jason.decode!(body)
+      assert reply["ok"] == false
+      assert reply["code"] == "missing_fields"
+      assert reply["missing"] == ["task_id"]
+      assert reply["error"] == "chore.task.complete needs task_id; missing: task_id"
+    end
+
+    test "chore.task.create names the first field it needs" do
+      reply =
+        "chore.task.create"
+        |> BotArmyChore.Handlers.TaskHandler.refusal_body(
+          "a chore needs a title",
+          {:missing_field, "title"}
+        )
+        |> Jason.decode!()
+
+      assert reply["missing"] == ["title"]
+      assert reply["error"] =~ "chore.task.create needs title, frequency, category"
+    end
+
+    test "every door that can be asked for a field is in the table" do
+      for subject <- ~w(chore.task.create chore.task.complete chore.task.assign chore.task.archive
+                        chore.task.restore chore.task.uncomplete) do
+        assert BotArmyChore.Handlers.TaskHandler.required_fields(subject) != [],
+               "#{subject} has no required fields"
+      end
+    end
+
+    test "a code that is not an atom answers anyway, instead of raising" do
+      reply =
+        BotArmyChore.Handlers.TaskHandler.refusal_body(
+          "chore.task.complete",
+          "that press did not name a chore",
+          {:weird}
+        )
+        |> Jason.decode!()
+
+      assert reply["ok"] == false
+      assert reply["code"] == "refusal_not_encoded"
+      assert reply["error"] == "that press did not name a chore"
+    end
+
+    test "an atom code is kept as it was" do
+      reply =
+        "chore.task.complete"
+        |> BotArmyChore.Handlers.TaskHandler.refusal_body(
+          "that chore is not on the list",
+          :not_found
+        )
+        |> Jason.decode!()
+
+      assert reply["code"] == "not_found"
+      assert reply["error"] == "that chore is not on the list"
+    end
+  end
 end

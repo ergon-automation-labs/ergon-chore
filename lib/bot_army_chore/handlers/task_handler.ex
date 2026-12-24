@@ -15,6 +15,24 @@ defmodule BotArmyChore.Handlers.TaskHandler do
 
   require Logger
 
+  # What each door cannot answer without. A door that leaves a field out gets the fleet's
+  # `missing_fields` refusal naming the field, not silence: measured 2026-12-24,
+  # `chore.task.complete` with no `task_id` answered **nothing at all** for five seconds, because
+  # the refusal code `{:missing_field, "task_id"}` reached `Reply.error/2`, which calls
+  # `Atom.to_string/1` on it and raised before anything was published. A caller cannot tell a
+  # dropped frame from a landed press, so the tuple is unwrapped here and the door answers.
+  @requires %{
+    "chore.task.create" => ["title", "frequency", "category"],
+    "chore.task.complete" => ["task_id"],
+    "chore.task.assign" => ["task_id", "assigned_to"],
+    "chore.task.archive" => ["task_id"],
+    "chore.task.restore" => ["task_id"],
+    "chore.task.uncomplete" => ["task_id"]
+  }
+
+  @doc "The fields a chore door cannot answer without."
+  def required_fields(subject), do: Map.get(@requires, subject, [])
+
   @doc """
   Handle chore task creation event.
 
@@ -64,7 +82,13 @@ defmodule BotArmyChore.Handlers.TaskHandler do
         end
 
       {:error, reason} ->
-        answer(reply_to, {:error, "a chore needs a title, a category and a cadence", reason})
+        refuse(
+          reply_to,
+          "chore.task.create",
+          "a chore needs a title, a category and a cadence",
+          reason
+        )
+
         Logger.warning("Invalid chore task payload: #{inspect(reason)}")
 
         BotArmyLibraryRuntime.Outcomes.emit("chore", "task", "chore_create_invalid", 0,
@@ -237,7 +261,7 @@ defmodule BotArmyChore.Handlers.TaskHandler do
         end
 
       {:error, reason} ->
-        answer(reply_to, {:error, "that press did not name a chore", reason})
+        refuse(reply_to, "chore.task.complete", "that press did not name a chore", reason)
         Logger.warning("Invalid chore completion payload: #{inspect(reason)}")
         publish_error(event_id, reason, "Invalid completion data", tenant_id, user_id)
     end
@@ -343,7 +367,7 @@ defmodule BotArmyChore.Handlers.TaskHandler do
 
   # One press, one id, one shape of refusal. The three lifecycle writes differ only in which
   # store call they make and what they say when it works, so the plumbing lives here once.
-  defp with_task_id(message, reply_to, _event, fun) do
+  defp with_task_id(message, reply_to, event, fun) do
     event_id = message["event_id"]
     payload = payload_of(message)
     %{tenant_id: tenant_id, user_id: user_id} = BotArmyLibraryCore.Tenant.extract_context(message)
@@ -354,7 +378,7 @@ defmodule BotArmyChore.Handlers.TaskHandler do
 
       {:error, reason} ->
         Logger.warning("Invalid chore lifecycle payload: #{inspect(reason)}")
-        answer(reply_to, {:error, "that press did not name a chore", reason})
+        refuse(reply_to, event, "that press did not name a chore", reason)
     end
   end
 
@@ -365,6 +389,32 @@ defmodule BotArmyChore.Handlers.TaskHandler do
   defp payload_of(message) when is_map(message), do: message["payload"] || message
   defp payload_of(_message), do: %{}
 
+  # A refusal, built where a test can read it. Two shapes: a field the door needed and did not
+  # get answers in the fleet's `missing_fields` shape (`missing` is what a caller retries on); a
+  # refusal that needs nothing in particular answers its sentence, and its code is an atom —
+  # never a tuple, because a tuple cannot be encoded and a door that raises publishes nothing.
+  defp refuse(nil, _subject, _sentence, _reason), do: :ok
+
+  defp refuse(reply_to, subject, sentence, reason) do
+    BotArmyChore.NATS.Consumer.publish_raw(reply_to, refusal_body(subject, sentence, reason))
+  end
+
+  @doc "The body a chore door refuses with. Pure, so the sentence and the code are testable."
+  def refusal_body(subject, _sentence, {:missing_field, field}) do
+    BotArmyLibraryRuntime.NATS.Reply.missing_fields(subject, required_fields(subject), [field])
+  end
+
+  def refusal_body(_subject, sentence, reason) do
+    BotArmyLibraryRuntime.NATS.Reply.error(sentence, code_of(reason))
+  end
+
+  defp code_of(reason) when is_atom(reason), do: reason
+
+  defp code_of(reason) do
+    Logger.error("Refusal code is not an atom: #{inspect(reason)}")
+    :refusal_not_encoded
+  end
+
   # The answer to a press, when the caller left a reply address. A fire-and-forget publish gets
   # the same work done and no answer, which is what the discord check-in does today.
   defp answer(nil, _answer), do: :ok
@@ -373,7 +423,7 @@ defmodule BotArmyChore.Handlers.TaskHandler do
     BotArmyChore.NATS.Consumer.publish_raw(reply_to, BotArmyLibraryRuntime.NATS.Reply.ok(data))
   end
 
-  defp answer(reply_to, {:error, sentence, code}) do
+  defp answer(reply_to, {:error, sentence, code}) when is_atom(code) do
     BotArmyChore.NATS.Consumer.publish_raw(
       reply_to,
       BotArmyLibraryRuntime.NATS.Reply.error(sentence, code)
